@@ -27,6 +27,7 @@ option(MLIPCPP_BUILD_TESTS "Build tests" OFF)
 option(MLIPCPP_BUILD_FORTRAN "Build Fortran bindings" OFF)
 option(MLIPCPP_BUILD_PYTHON "Build Python bindings" OFF)
 option(MLIPCPP_INSTALL "Generate install target" OFF)
+option(MLIPCPP_BUILD_SHARED "Build libmlipcpp (and the Fortran bindings) as shared libraries; ggml/fmt are always linked in statically" OFF)
 option(MLIPCPP_USE_CUDA "Enable CUDA backend via ggml" OFF)
 option(MLIPCPP_USE_HIP "Enable HIP/ROCm backend via ggml (AMD)" OFF)
 option(MLIPCPP_USE_METAL "Enable Metal backend via ggml" OFF)
@@ -80,6 +81,24 @@ if(MLIPCPP_BUILD_PYTHON)
 endif()
 
 # =============================================================================
+# Compiler-specific settings (apply to mlipcpp *and* ggml below)
+# =============================================================================
+# Intel icx/icpx default to -fp-model=fast, which implies finite-math-only.
+# ggml's softmax / flash attention and our attention masks rely on -INFINITY
+# comparisons that fast-math is allowed to fold away (producing NaNs), so
+# keep IEEE semantics for every C/C++ target in this directory tree.
+foreach(_lang C CXX)
+    if(CMAKE_${_lang}_COMPILER_ID STREQUAL "IntelLLVM")
+        if(CMAKE_${_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            add_compile_options("$<$<COMPILE_LANGUAGE:${_lang}>:/fp:precise>")
+        else()
+            add_compile_options("$<$<COMPILE_LANGUAGE:${_lang}>:-fp-model=precise>")
+        endif()
+    endif()
+endforeach()
+unset(_lang)
+
+# =============================================================================
 # Dependencies (via CPM)
 # =============================================================================
 set(CPM_DOWNLOAD_VERSION 0.40.2)
@@ -121,9 +140,19 @@ endif()
 # Use MLIPCPP_GGML_SOURCE_DIR to point to a local ggml checkout for development
 set(MLIPCPP_GGML_SOURCE_DIR "" CACHE PATH "Path to local ggml source directory (for development)")
 
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+# Dependencies (ggml, fmt, ...) are always built as static libraries and
+# linked into mlipcpp; whether mlipcpp itself is shared is controlled by
+# MLIPCPP_BUILD_SHARED. These are normal (directory-scoped) variables rather
+# than FORCEd cache entries so they never override a parent project's
+# BUILD_SHARED_LIBS when mlipcpp is consumed via add_subdirectory /
+# FetchContent. The dependencies' option() calls honour them (CMP0077).
+set(BUILD_SHARED_LIBS OFF)
+set(GGML_BUILD_TESTS OFF)
+set(GGML_BUILD_EXAMPLES OFF)
+if(MLIPCPP_BUILD_SHARED)
+    # The static dependencies end up inside a shared library.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # Configure ggml backend options based on mlipcpp options
 if(MLIPCPP_USE_CUDA)
@@ -204,7 +233,7 @@ elseif(NOT EMSCRIPTEN)
     CPMAddPackage(
         NAME fmt
         GITHUB_REPOSITORY fmtlib/fmt
-        GIT_TAG 11.0.2
+        GIT_TAG 11.1.4
         OPTIONS
             "FMT_INSTALL OFF"
         EXCLUDE_FROM_ALL YES
@@ -224,6 +253,9 @@ CPMAddPackage(
 # =============================================================================
 # Library
 # =============================================================================
+# GNUInstallDirs must be included before src/ so CMAKE_INSTALL_INCLUDEDIR is
+# defined when the INSTALL_INTERFACE include paths are recorded.
+include(GNUInstallDirs)
 add_subdirectory(src)
 
 # Enable CTest before descending into examples/, so add_test() calls there
@@ -296,7 +328,6 @@ endif()
 # Installation
 # =============================================================================
 if(MLIPCPP_INSTALL)
-    include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
 
     # Install headers
@@ -311,7 +342,7 @@ if(MLIPCPP_INSTALL)
         list(APPEND MLIPCPP_EXPORT_TARGETS mlipcpp_fortran)
 
         # Install Fortran module files
-        install(DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules/
+        install(DIRECTORY ${PROJECT_BINARY_DIR}/fortran_modules/
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mlipcpp/fortran
             FILES_MATCHING PATTERN "*.mod"
         )

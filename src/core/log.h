@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #ifndef __EMSCRIPTEN__
 #include <fmt/core.h>

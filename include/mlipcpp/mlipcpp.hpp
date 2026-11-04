@@ -9,6 +9,7 @@
 #define MLIPCPP_HPP
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>

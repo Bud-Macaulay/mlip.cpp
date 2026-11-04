@@ -12,6 +12,7 @@
 #include <ggml-cpu.h>
 #include <ggml.h>
 #include <gguf.h>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 
@@ -249,7 +250,7 @@ PETModel::predict_batch(const std::vector<AtomicSystem> &systems,
     ggml_tensor *x_clamped = ggml_clamp(ctx_compute_, x, 0.0f, 1.0f);
     // cutoff = 0.5 + 0.5 * cos(pi * x_clamped)
     ggml_tensor *scaled_x =
-        ggml_scale(ctx_compute_, x_clamped, static_cast<float>(M_PI));
+        ggml_scale(ctx_compute_, x_clamped, std::numbers::pi_v<float>);
     ggml_tensor *cos_val = ggml_cos(ctx_compute_, scaled_x);
     ggml_tensor *cutoff_scaled = ggml_scale(ctx_compute_, cos_val, 0.5f);
     batch.cutoff_factors_nef =

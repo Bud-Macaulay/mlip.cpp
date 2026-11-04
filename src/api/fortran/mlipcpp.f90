@@ -165,10 +165,6 @@ module mlipcpp
             type(c_ptr) :: c_mlipcpp_model_create
         end function
 
-        function c_mlipcpp_model_create_default() bind(c, name='mlipcpp_model_create')
-            import :: c_ptr
-            type(c_ptr) :: c_mlipcpp_model_create_default
-        end function
 
         function c_mlipcpp_model_load(model, path) bind(c, name='mlipcpp_model_load')
             import :: c_ptr, c_int, c_char

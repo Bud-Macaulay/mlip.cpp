@@ -10,9 +10,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <numbers>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using json = nlohmann::json;
@@ -26,7 +29,7 @@ float cutoff_func_bump(float distance, float cutoff, float width) {
   float x = (distance - (cutoff - width)) / width;
   if (x <= 0.0f) return 1.0f;
   if (x >= 1.0f) return 0.0f;
-  float tan_val = std::tan(static_cast<float>(M_PI) * x);
+  float tan_val = std::tan(std::numbers::pi_v<float> * x);
   return 0.5f * (1.0f + std::tanh(1.0f / tan_val));
 }
 
@@ -35,7 +38,7 @@ float cutoff_func_cosine(float distance, float cutoff, float width) {
   float x = (distance - (cutoff - width)) / width;
   if (x <= 0.0f) return 1.0f;
   if (x >= 1.0f) return 0.0f;
-  return 0.5f * (1.0f + std::cos(static_cast<float>(M_PI) * x));
+  return 0.5f * (1.0f + std::cos(std::numbers::pi_v<float> * x));
 }
 
 // Internal state from compute_adaptive_cutoffs that the chain-rule stress
@@ -169,13 +172,13 @@ double bump_derivative(float distance, float cutoff, float width) {
               (static_cast<double>(cutoff) - static_cast<double>(width))) /
              static_cast<double>(width);
   if (x <= 0.0 || x >= 1.0) return 0.0;
-  double pi_x = M_PI * x;
+  double pi_x = std::numbers::pi * x;
   double s = std::sin(pi_x);
   double c = std::cos(pi_x);
   double t = c / s;                  // 1/tan(pi*x)
   double sech2 = 1.0 - std::tanh(t) * std::tanh(t);
   // dt/dx = -pi/sin^2(pi*x) ; dx/d(distance) = 1/width
-  double dt_dx = -M_PI / (s * s);
+  double dt_dx = -std::numbers::pi / (s * s);
   return 0.5 * sech2 * dt_dx / static_cast<double>(width);
 }
 

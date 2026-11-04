@@ -2,6 +2,7 @@
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 namespace mlipcpp {
 namespace ggml {

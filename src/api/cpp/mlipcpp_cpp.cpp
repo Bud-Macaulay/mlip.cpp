@@ -15,6 +15,7 @@
 #include <ggml-backend.h>
 #include <ggml.h>
 
+#include <cmath>
 #include <cstring>
 #include <mutex>
 

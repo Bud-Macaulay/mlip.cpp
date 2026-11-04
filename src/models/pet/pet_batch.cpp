@@ -5,7 +5,11 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <numbers>
 #include <numeric>
+#include <stdexcept>
+#include <string>
+#include <tuple>
 #include <unordered_map>
 
 namespace mlipcpp::pet {
@@ -43,7 +47,7 @@ float smooth_cutoff(float r, float r_cut, float delta) {
   }
   // Cosine cutoff in transition region
   float x = (r - r_cut + delta) / delta;
-  return 0.5f + 0.5f * std::cos(static_cast<float>(M_PI) * x);
+  return 0.5f + 0.5f * std::cos(std::numbers::pi_v<float> * x);
 }
 
 namespace {

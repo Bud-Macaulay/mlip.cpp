@@ -1,8 +1,14 @@
 #include "graph_ir.h"
 
+#include <cctype>
+#include <charconv>
+#include <cstdint>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <system_error>
 
 // Simple JSON parsing - we'll use nlohmann/json if available, otherwise basic
 // parsing For now, implement a basic parser that handles our specific format
@@ -13,7 +19,7 @@ namespace {
 
 // Skip whitespace
 void skip_ws(const std::string &s, size_t &pos) {
-  while (pos < s.size() && std::isspace(s[pos])) {
+  while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) {
     ++pos;
   }
 }
@@ -59,18 +65,78 @@ std::string parse_string(const std::string &s, size_t &pos) {
   return result;
 }
 
-// Parse a JSON number
-double parse_number(const std::string &s, size_t &pos) {
+// Parse a JSON number. Integer tokens are parsed directly as int64_t: going
+// through double first loses precision above 2^53 and turns INT64_MAX (used
+// as the "to the end" slice bound) into 2^63, whose conversion back to
+// int64_t is undefined (it yields INT64_MIN on x86_64). Floating-point tokens
+// are parsed with the classic locale so a host program's setlocale() (e.g.
+// a comma decimal separator) can't change the result.
+GIRParam parse_number(const std::string &s, size_t &pos) {
   skip_ws(s, pos);
   size_t start = pos;
   if (pos < s.size() && (s[pos] == '-' || s[pos] == '+')) {
     ++pos;
   }
-  while (pos < s.size() && (std::isdigit(s[pos]) || s[pos] == '.' ||
-                            s[pos] == 'e' || s[pos] == 'E' || s[pos] == '-')) {
-    ++pos;
+  bool is_integer = true;
+  while (pos < s.size()) {
+    const auto c = static_cast<unsigned char>(s[pos]);
+    if (std::isdigit(c)) {
+      ++pos;
+    } else if (c == '.' || c == 'e' || c == 'E' ||
+               ((c == '-' || c == '+') &&
+                (s[pos - 1] == 'e' || s[pos - 1] == 'E'))) {
+      is_integer = false;
+      ++pos;
+    } else {
+      break;
+    }
   }
-  return std::stod(s.substr(start, pos - start));
+  const std::string token = s.substr(start, pos - start);
+
+  if (is_integer) {
+    int64_t value = 0;
+    const char *first = token.data() + (token[0] == '+' ? 1 : 0);
+    const char *last = token.data() + token.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec == std::errc() && ptr == last) {
+      return value;
+    }
+    if (ec != std::errc::result_out_of_range) {
+      throw std::runtime_error("Invalid integer '" + token + "' at position " +
+                               std::to_string(start));
+    }
+    // Out of int64 range: fall through and keep it as a double.
+  }
+
+  std::istringstream iss(token);
+  iss.imbue(std::locale::classic());
+  double value = 0.0;
+  if (!(iss >> value)) {
+    throw std::runtime_error("Invalid number '" + token + "' at position " +
+                             std::to_string(start));
+  }
+  return value;
+}
+
+// Convert a double to int64_t, rejecting values a cast can't represent
+// (the cast is undefined behaviour for those).
+int64_t checked_to_int64(double value) {
+  constexpr double lo = -9223372036854775808.0; // -2^63, exact
+  constexpr double hi = 9223372036854775808.0;  //  2^63, exact
+  if (!(value >= lo && value < hi)) {
+    throw std::runtime_error("Number " + std::to_string(value) +
+                             " is out of int64 range");
+  }
+  return static_cast<int64_t>(value);
+}
+
+// Parse a JSON number that must be an integer value.
+int64_t parse_integer(const std::string &s, size_t &pos) {
+  GIRParam v = parse_number(s, pos);
+  if (std::holds_alternative<int64_t>(v)) {
+    return std::get<int64_t>(v);
+  }
+  return checked_to_int64(std::get<double>(v));
 }
 
 // Expect a character
@@ -146,7 +212,7 @@ std::vector<int64_t> parse_int_array(const std::string &s, size_t &pos) {
       result.push_back(symbolic_dim_to_value(sym));
     } else {
       // Numeric value
-      result.push_back(static_cast<int64_t>(parse_number(s, pos)));
+      result.push_back(parse_integer(s, pos));
     }
     skip_ws(s, pos);
     if (pos < s.size() && s[pos] == ']') {
@@ -209,7 +275,7 @@ GIRParam parse_value(const std::string &s, size_t &pos) {
       std::vector<int64_t> int_arr;
       for (const auto &v : arr) {
         if (std::holds_alternative<double>(v)) {
-          int_arr.push_back(static_cast<int64_t>(std::get<double>(v)));
+          int_arr.push_back(checked_to_int64(std::get<double>(v)));
         } else {
           int_arr.push_back(std::get<int64_t>(v));
         }
@@ -227,13 +293,9 @@ GIRParam parse_value(const std::string &s, size_t &pos) {
   } else if (s.compare(pos, 4, "null") == 0) {
     pos += 4;
     return std::string("null");
-  } else if (s[pos] == '-' || s[pos] == '+' || std::isdigit(s[pos])) {
-    double num = parse_number(s, pos);
-    // Check if it's an integer
-    if (num == static_cast<int64_t>(num)) {
-      return static_cast<int64_t>(num);
-    }
-    return num;
+  } else if (s[pos] == '-' || s[pos] == '+' ||
+             std::isdigit(static_cast<unsigned char>(s[pos]))) {
+    return parse_number(s, pos);
   } else {
     throw std::runtime_error("Unexpected character at position " +
                              std::to_string(pos));
@@ -408,7 +470,7 @@ GIRNode parse_node(const std::string &s, size_t &pos) {
     expect_char(s, pos, ':');
 
     if (key == "id") {
-      node.id = static_cast<int>(parse_number(s, pos));
+      node.id = static_cast<int>(parse_integer(s, pos));
     } else if (key == "op") {
       node.op = parse_string(s, pos);
     } else if (key == "name") {

@@ -157,8 +157,16 @@ void mlipcpp_set_backend(mlipcpp_backend_t backend) {
 }
 
 const char *mlipcpp_get_backend_name(void) {
-  auto backend = get_global_backend();
-  return backend->name().c_str();
+  // Copy into thread-local storage: the provider (and its name) can be
+  // destroyed by a later mlipcpp_set_backend(). Never let an exception cross
+  // the C boundary (undefined behaviour, and fatal when called from Fortran).
+  thread_local std::string name;
+  try {
+    name = get_global_backend()->name();
+  } catch (...) {
+    name = "unknown";
+  }
+  return name.c_str();
 }
 
 bool mlipcpp_backend_is_gpu(void) {
