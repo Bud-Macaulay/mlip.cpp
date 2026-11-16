@@ -52,5 +52,11 @@ build-verbosity = 1
 build-frontend = "build[uv]"
 test-command = 'python -c "import mlipcpp, numpy; print(\"mlipcpp\", mlipcpp.version())"'
 
+[tool.cibuildwheel.linux]
+# glibc 2.28 (RHEL/Alma 8+, Debian 10+, Ubuntu 18.10+). cibuildwheel 2.x
+# defaults to manylinux2014 (glibc 2.17), for which numpy no longer ships
+# wheels, so the wheel test step tried to build numpy from source and failed.
+manylinux-x86_64-image = "manylinux_2_28"
+
 [tool.cibuildwheel.macos.environment]
 MACOSX_DEPLOYMENT_TARGET = "11.0"
