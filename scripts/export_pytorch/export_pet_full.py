@@ -35,11 +35,15 @@ from export_pytorch.fx_converter import export_torch_model, symbolize_dimensions
 
 # --- Model Loading ---
 
-def resolve_upet_checkpoint_name(model_base: str, size: str) -> str:
-    """Resolve checkpoint filename for a upet model across API versions."""
+def resolve_upet_checkpoint_name(model_base: str, size: str, version: str | None = None) -> str:
+    """Resolve checkpoint filename for a upet model across API versions.
+
+    With `version` (e.g. "1.5.0") that published checkpoint is used; otherwise
+    upet's default (latest) version."""
     from huggingface_hub import list_repo_files
 
-    version = None
+    if version is not None:
+        return f"{model_base}-{size}-v{version}.ckpt"
     try:
         from upet._models import upet_get_version_to_load as _resolve_version  # type: ignore
         version = _resolve_version(model_base, size)
@@ -73,7 +77,7 @@ def resolve_upet_checkpoint_name(model_base: str, size: str) -> str:
     return candidates[-1][1]
 
 
-def load_pet_model(model_name: str):
+def load_pet_model(model_name: str, version: str | None = None):
     """Load a raw PET model by name.
 
     Args:
@@ -106,7 +110,7 @@ def load_pet_model(model_name: str):
     path = None
     model_string = None
     try:
-        model_string = resolve_upet_checkpoint_name(model_base, size)
+        model_string = resolve_upet_checkpoint_name(model_base, size, version)
         print(f"Downloading {model_string} from HuggingFace...")
         path = hf_hub_download(
             repo_id="lab-cosmo/upet",
@@ -141,7 +145,23 @@ def load_pet_model(model_name: str):
         warnings.filterwarnings("ignore")
         pet_model = load_metatrain_model(path)
 
-    return _unwrap_to_pet(pet_model)
+    hypers = getattr(pet_model, 'hypers', None)
+    # The PET module with composition (additive_models) and scaler attached:
+    # out of an uncertainty wrapper, but not down into metatrain >= 2026.4's
+    # `backend` submodule, which holds only the network.
+    full = pet_model
+    if not (hasattr(full, 'gnn_layers') or hasattr(full, 'backend')):
+        full = getattr(full, 'model', full)
+    pet = _unwrap_to_pet(pet_model)
+    # A plain attribute, not a registered submodule (full contains pet).
+    object.__setattr__(pet, '_mlipcpp_full', full)
+    # Provenance and the full hyperparameters for the GGUF metadata: the
+    # unwrapped module may not carry .hypers itself on newer metatrain.
+    pet._mlipcpp_checkpoint = model_string
+    pet._mlipcpp_version = model_string.rsplit("-v", 1)[-1].removesuffix(".ckpt")
+    if hypers is not None and not hasattr(pet, 'hypers'):
+        pet.hypers = hypers
+    return pet
 
 
 def _unwrap_to_pet(model):
@@ -193,12 +213,21 @@ def get_model_params(pet_model):
     """
     # Metatrain PET caches these as direct attributes
     if hasattr(pet_model, 'd_pet'):
+        h = getattr(pet_model, 'hypers', None)
+        h = dict(h) if h is not None else {}
+        cutoff_width = getattr(pet_model, 'cutoff_width', h.get('cutoff_width', 0.2))
         return {
             'd_pet': pet_model.d_pet,
             'cutoff': getattr(pet_model, 'cutoff', 4.5),
-            'cutoff_width': getattr(pet_model, 'cutoff_width', 0.2),
+            'cutoff_width': cutoff_width,
             'cutoff_function': getattr(pet_model, 'cutoff_function', 'Cosine').lower(),
             'num_neighbors_adaptive': getattr(pet_model, 'num_neighbors_adaptive', None),
+            # upet >= 1.6 solves for the adaptive cutoff ("solver"); older
+            # checkpoints don't say and use the probe grid.
+            'adaptive_cutoff_method': str(getattr(
+                pet_model, 'adaptive_cutoff_method', h.get('adaptive_cutoff_method', 'grid'))),
+            'cutoff_width_adaptive': float(getattr(
+                pet_model, 'cutoff_width_adaptive', h.get('cutoff_width_adaptive', cutoff_width))),
         }
 
     # Legacy pet-mad format
@@ -210,6 +239,8 @@ def get_model_params(pet_model):
             'cutoff_width': hypers.get('cutoff_width', 0.2),
             'cutoff_function': 'cosine',
             'num_neighbors_adaptive': None,
+            'adaptive_cutoff_method': 'grid',
+            'cutoff_width_adaptive': hypers.get('cutoff_width', 0.2),
         }
 
     return {
@@ -218,6 +249,8 @@ def get_model_params(pet_model):
         'cutoff_width': getattr(hypers, 'cutoff_width', 0.2),
         'cutoff_function': 'cosine',
         'num_neighbors_adaptive': None,
+        'adaptive_cutoff_method': 'grid',
+        'cutoff_width_adaptive': getattr(hypers, 'cutoff_width', 0.2),
     }
 
 
@@ -237,23 +270,19 @@ def get_species_mapping(pet_model):
 def get_composition_energies(pet_model):
     """Extract composition energies from a PET model (if available)."""
     composition_energies = {}
+    model = getattr(pet_model, '_mlipcpp_full', pet_model)
 
-    # Legacy pet-mad format with additive_models
-    if hasattr(pet_model, 'additive_models') and len(pet_model.additive_models) > 0:
-        try:
-            comp_model = pet_model.additive_models[0]
-            if hasattr(comp_model, 'model'):
-                inner = comp_model.model
-                if hasattr(inner, 'weights') and 'energy' in inner.weights:
-                    energy_weights = inner.weights['energy']
-                    block = energy_weights.block(0)
-                    t2i = inner.type_to_index
-                    for Z in range(1, 86):
-                        idx = t2i[Z].item()
-                        if idx >= 0 and idx < block.values.shape[0]:
-                            composition_energies[Z] = float(block.values[idx, 0].item())
-        except Exception as e:
-            print(f"Warning: could not extract composition energies: {e}")
+    if hasattr(model, 'additive_models') and len(model.additive_models) > 0:
+        comp_model = model.additive_models[0]
+        inner = getattr(comp_model, 'model', comp_model)
+        if hasattr(inner, 'weights') and 'energy' in inner.weights:
+            block = inner.weights['energy'].block(0)
+            values = block.values.reshape(block.values.shape[0], -1)[:, 0]
+            t2i = inner.type_to_index
+            for Z in range(1, len(t2i)):
+                idx = int(t2i[Z].item())
+                if 0 <= idx < values.shape[0]:
+                    composition_energies[Z] = float(values[idx].item())
 
     # Metatrain PET: composition energies are part of the training wrapper
     # and may not be accessible from the raw model. The exported AtomisticModel
@@ -269,12 +298,15 @@ def get_energy_scale(pet_model) -> float:
     The scaler multiplies raw model output to produce the final energy.
     For models without a scaler, returns 1.0.
     """
-    if hasattr(pet_model, 'scaler'):
-        scaler = pet_model.scaler
-        if hasattr(scaler, 'model') and hasattr(scaler.model, 'scales'):
-            if 'energy' in scaler.model.scales:
-                scale_block = scaler.model.scales['energy'].block(0)
-                return float(scale_block.values.item())
+    model = getattr(pet_model, '_mlipcpp_full', pet_model)
+    if hasattr(model, 'scaler'):
+        inner = getattr(model.scaler, 'model', model.scaler)
+        if hasattr(inner, 'scales') and 'energy' in inner.scales:
+            values = inner.scales['energy'].block(0).values.reshape(-1)
+            if values.numel() != 1:
+                raise RuntimeError(
+                    f"per-species energy scales ({values.numel()}) are not supported")
+            return float(values[0].item())
     return 1.0
 
 

@@ -1,4 +1,23 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "torch>=2.0.0",
+#     "numpy>=1.24.0",
+#     "metatrain",
+#     "upet",
+#     "huggingface_hub",
+#     "packaging",
+# ]
+#
+# [tool.uv.sources]
+# torch = { index = "pytorch-cpu" }
+#
+# [[tool.uv.index]]
+# name = "pytorch-cpu"
+# url = "https://download.pytorch.org/whl/cpu"
+# explicit = true
+# ///
 """
 Export PET-MAD model to GGUF format with embedded computation graph.
 
@@ -8,7 +27,8 @@ Produces a single .gguf file containing:
 3. Model hyperparameters, species mappings, composition energies
 
 Usage:
-    uv run python3 scripts/export_pytorch/export_pet_gguf.py -o pet-auto.gguf
+    uv run scripts/export_pytorch/export_pet_gguf.py --model pet-mad-s -o pet-mad-s.gguf
+    uv run scripts/export_pytorch/export_pet_gguf.py --model pet-mad-s --version 1.5.0 -o ...
 """
 
 import json
@@ -243,6 +263,10 @@ def main():
         help="Model name: 'pet-mad-1.0.2' (legacy) or upet name like 'pet-mad-s'",
     )
     parser.add_argument(
+        "--version", type=str, default=None,
+        help="upet checkpoint version (e.g. 1.5.0); default: upet's latest",
+    )
+    parser.add_argument(
         "--no-forces", action="store_true",
         help="Export without forces support (energy only, smaller graph)",
     )
@@ -260,7 +284,7 @@ def main():
     max_neighbors = args.max_neighbors
 
     print(f"Loading PET model: {args.model}...")
-    pet = load_pet_model(args.model)
+    pet = load_pet_model(args.model, version=args.version)
     pet.eval()
 
     params = get_model_params(pet)
@@ -269,9 +293,15 @@ def main():
     cutoff_width = params['cutoff_width']
     cutoff_function = params['cutoff_function']
     num_neighbors_adaptive = params['num_neighbors_adaptive']
+    adaptive_cutoff_method = params['adaptive_cutoff_method']
+    cutoff_width_adaptive = params['cutoff_width_adaptive']
+    source_checkpoint = getattr(pet, '_mlipcpp_checkpoint', args.model)
+    model_version = getattr(pet, '_mlipcpp_version', 'unknown')
 
     print(f"  d_pet={d_pet}, cutoff={cutoff}, cutoff_width={cutoff_width}")
     print(f"  cutoff_function={cutoff_function}, num_neighbors_adaptive={num_neighbors_adaptive}")
+    print(f"  adaptive_cutoff_method={adaptive_cutoff_method}, cutoff_width_adaptive={cutoff_width_adaptive}")
+    print(f"  checkpoint={source_checkpoint} (version {model_version})")
     print(f"  Export dimensions: n_atoms={n_atoms}, max_neighbors={max_neighbors}")
     print(f"  Forces mode: {not args.no_forces}")
 
@@ -381,7 +411,8 @@ def main():
     # General metadata
     writer.add_string("general.architecture", "pet-graph")
     writer.add_string("general.name", args.model)
-    writer.add_string("general.version", "1.0.2")
+    writer.add_string("general.version", model_version)
+    writer.add_string("general.source", source_checkpoint)
 
     # Model hyperparameters
     writer.add_float32("pet.cutoff", cutoff)
@@ -392,6 +423,8 @@ def main():
     writer.add_int32("pet.forces_mode", 1 if not args.no_forces else 0)
     writer.add_float32("pet.num_neighbors_adaptive",
                        float(num_neighbors_adaptive) if num_neighbors_adaptive is not None else 0.0)
+    writer.add_string("pet.adaptive_cutoff_method", adaptive_cutoff_method)
+    writer.add_float32("pet.cutoff_width_adaptive", cutoff_width_adaptive)
 
     # Species mapping: pairs of [Z, index, Z, index, ...]
     species_map = []
