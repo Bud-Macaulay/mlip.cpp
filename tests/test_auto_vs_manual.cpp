@@ -5,11 +5,13 @@
  * This test verifies that the automatic PyTorch -> GGML export produces
  * numerically equivalent results to the hand-coded PET implementation.
  *
- * Reference values from existing tests:
- * References are from the upet PyTorch calculator with model=pet-mad-xs
- * (the variant fetched by CI from HuggingFace).
- * - water.xyz (3 atoms: O, H, H): -15.293853 eV
- * - si.xyz  (2 atoms: Si, Si, a=5.43 Å): -5.704812 eV
+ * Reference energies:
+ * - Graph model (gguf/pet-auto.gguf, which CI fetches from HuggingFace as
+ *   pet-mad-xs.gguf): upet pet-mad-xs v1.6.0, values from pet-kokkos (which
+ *   agrees with upet's own evaluation to ~1e-7).
+ *     water.xyz: -15.292682 eV, si.xyz (a=5.43 Å): -5.583502 eV
+ * - Hand-coded model (local/pet-mad.gguf): upet pet-mad-xs v1.5.0 values,
+ *     water.xyz: -15.293853 eV, si.xyz: -5.704812 eV
  */
 
 #include <catch2/catch_test_macros.hpp>
@@ -39,9 +41,12 @@ static const char *AUTO_MODEL_PATH = "gguf/pet-auto.gguf";
 static const char *WATER_XYZ = "geometries/water.xyz";
 static const char *SI_XYZ = "geometries/si.xyz";
 
-// Reference energies from existing PET tests
+// Hand-coded model (local/pet-mad.gguf): upet pet-mad-xs v1.5.0 values
 static constexpr float WATER_ENERGY_REF = -15.293853f;
 static constexpr float SI_ENERGY_REF    = -5.704812f;
+// Graph model (gguf/pet-auto.gguf): pet-mad-xs v1.6.0
+static constexpr float AUTO_WATER_ENERGY_REF = -15.292682f;
+static constexpr float AUTO_SI_ENERGY_REF    = -5.583502f;
 static constexpr float ENERGY_TOLERANCE = 1e-4f;
 
 /**
@@ -206,11 +211,11 @@ TEST_CASE("GraphModel water prediction", "[auto_export][graphmodel]") {
   ModelResult result = model.predict(water);
 
   INFO("GraphModel water energy: " << result.energy << " eV");
-  INFO("Reference energy: " << WATER_ENERGY_REF << " eV");
+  INFO("Reference energy: " << AUTO_WATER_ENERGY_REF << " eV");
 
   // Note: This may fail initially until the graph export is complete
   // The tolerance is relaxed for development
-  REQUIRE_THAT(result.energy, WithinAbs(WATER_ENERGY_REF, 0.1f));
+  REQUIRE_THAT(result.energy, WithinAbs(AUTO_WATER_ENERGY_REF, 0.1f));
 }
 
 // ============================================================================
@@ -312,8 +317,8 @@ TEST_CASE("Auto-export sequential prediction", "[auto_export][sequential]") {
   INFO("Silicon energy: " << si_result.energy << " eV");
 
   // Each should be close to reference
-  REQUIRE_THAT(water_result.energy, WithinAbs(WATER_ENERGY_REF, 0.1f));
-  REQUIRE_THAT(si_result.energy, WithinAbs(SI_ENERGY_REF, 0.1f));
+  REQUIRE_THAT(water_result.energy, WithinAbs(AUTO_WATER_ENERGY_REF, 0.1f));
+  REQUIRE_THAT(si_result.energy, WithinAbs(AUTO_SI_ENERGY_REF, 0.1f));
 }
 
 // ============================================================================

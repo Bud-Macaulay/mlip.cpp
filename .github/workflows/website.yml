@@ -53,13 +53,13 @@ jobs:
         run: npm install
 
       # Cache the bundled GGUF across runs so we don't re-download from HF on
-      # every build. Keyed on the URL + filename so a model bump in
-      # package.json invalidates the cache automatically.
+      # every build. Keyed on package.json (the fetch URL) and the model
+      # converter, so a re-export published to HF invalidates the cache.
       - name: Cache bundled GGUF
         uses: actions/cache@v4
         with:
           path: website/public/pet-mad-xs.gguf
-          key: gguf-pet-mad-xs-${{ hashFiles('website/package.json') }}
+          key: gguf-pet-mad-xs-${{ hashFiles('website/package.json', 'scripts/convert_models.py') }}
 
       - name: Build WASM (both variants)
         working-directory: packages/mlip.js

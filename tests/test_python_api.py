@@ -75,10 +75,10 @@ class TestPredictorAPI:
         positions, atomic_numbers = read_xyz(water_path)
         result = auto_model.predict(positions, atomic_numbers, compute_forces=False)
 
-        # Reference from upet PyTorch calculator with model=pet-mad-xs
-        # (the variant CI fetches from HuggingFace). Tolerance accommodates
-        # small CPU↔GPU floating-point drift.
-        WATER_ENERGY_REF = -15.293853
+        # Reference for upet pet-mad-xs v1.6.0 (the file CI fetches from
+        # HuggingFace), from pet-kokkos, which agrees with upet's own
+        # evaluation to ~1e-7. Tolerance accommodates CPU<->GPU drift.
+        WATER_ENERGY_REF = -15.292682
         np.testing.assert_allclose(
             result.energy, WATER_ENERGY_REF, atol=0.05,
             err_msg=f"Water energy {result.energy} eV doesn't match reference {WATER_ENERGY_REF} eV")
