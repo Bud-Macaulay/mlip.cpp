@@ -255,16 +255,25 @@ def get_model_params(pet_model):
 
 
 def get_species_mapping(pet_model):
-    """Get species-to-index mapping from a PET model."""
-    # Metatrain PET stores atomic_types
-    if hasattr(pet_model, 'atomic_types'):
-        species_to_index = {}
-        for idx, Z in enumerate(pet_model.atomic_types):
-            species_to_index[int(Z)] = idx
-        return species_to_index
+    """Get species-to-index mapping {Z: index} from a PET model.
 
-    # Default: atomic numbers 1-85 map to indices 0-84
-    return {Z: Z - 1 for Z in range(1, 86)}
+    Read from the network's species_to_species_index (indexed by Z, -1 for
+    unsupported), else the full model's atomic_types. There is no fallback:
+    a wrong map silently gives wrong energies for any model whose species
+    aren't exactly Z = 1, 2, ... (e.g. pet-spice-s)."""
+    full = getattr(pet_model, '_mlipcpp_full', pet_model)
+    for module in (pet_model, getattr(full, 'backend', None), full):
+        if module is None:
+            continue
+        table = getattr(module, 'species_to_species_index', None)
+        if table is not None:
+            return {Z: int(idx) for Z, idx in enumerate(table.tolist()) if int(idx) >= 0}
+    for module in (pet_model, full):
+        types = getattr(module, 'atomic_types', None)
+        if types is not None:
+            return {int(Z): idx for idx, Z in enumerate(types)}
+    raise RuntimeError("could not find the model's species map "
+                       "(species_to_species_index or atomic_types)")
 
 
 def get_composition_energies(pet_model):

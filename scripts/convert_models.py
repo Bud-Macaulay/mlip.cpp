@@ -57,8 +57,9 @@ def convert_model(
     """
     output_path = output_dir / f"{model_name}.gguf"
 
+    # The export script declares its own dependencies (torch, metatrain, upet).
     cmd = [
-        sys.executable,
+        "uv", "run", "--script",
         str(EXPORT_SCRIPT),
         "--model", model_name,
         "--output", str(output_path),

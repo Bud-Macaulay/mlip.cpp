@@ -389,7 +389,10 @@ def main():
 
     # Get species mapping, composition energies, and energy scale
     species_to_index = get_species_mapping(pet)
-    composition_energies = get_composition_energies(pet)
+    # Only the species the model supports; the composition model also has
+    # rows for unsupported types.
+    composition_energies = {Z: e for Z, e in get_composition_energies(pet).items()
+                            if Z in species_to_index}
     energy_scale = get_energy_scale(pet)
 
     print(f"  Species mapped: {len(species_to_index)}")
