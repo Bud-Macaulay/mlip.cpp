@@ -333,6 +333,18 @@ private:
 };
 
 /**
+/**
+ * @brief Request full f32 precision for every matrix multiply in a graph
+ *
+ * Sets GGML_PREC_F32 accumulation on each MUL_MAT node. Call after
+ * ggml_build_backward_expand so the gradient matmuls are covered too. Our
+ * ggml fork's WebGPU backend then uses f32 tiles instead of staging inputs in
+ * f16, which otherwise shifts MLIP energies by meV; CPU and Metal are
+ * unaffected.
+ */
+void request_f32_matmuls(ggml_cgraph *graph);
+
+/**
  * @brief Common tensor operations
  *
  * Provides convenient wrappers for frequently-used GGML tensor operations

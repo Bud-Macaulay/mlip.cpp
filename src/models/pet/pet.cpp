@@ -1,4 +1,5 @@
 #include "pet.h"
+#include "core/ggml_utils.h"
 #include "core/gguf_loader.h"
 #include "core/log.h"
 #include "mlipcpp/timer.h"
@@ -245,7 +246,7 @@ PETModel::predict_batch(const std::vector<AtomicSystem> &systems,
     // x = distances * inv_delta + offset
     ggml_tensor *x_scaled =
         ggml_scale(ctx_compute_, batch.edge_distances_nef, inv_delta);
-    ggml_tensor *x = ggml_add1(ctx_compute_, x_scaled, offset_tensor);
+    ggml_tensor *x = ggml_add(ctx_compute_, x_scaled, offset_tensor);
     // x_clamped = clamp(x, 0, 1) - essential for correct cutoff values
     ggml_tensor *x_clamped = ggml_clamp(ctx_compute_, x, 0.0f, 1.0f);
     // cutoff = 0.5 + 0.5 * cos(pi * x_clamped)
@@ -254,7 +255,7 @@ PETModel::predict_batch(const std::vector<AtomicSystem> &systems,
     ggml_tensor *cos_val = ggml_cos(ctx_compute_, scaled_x);
     ggml_tensor *cutoff_scaled = ggml_scale(ctx_compute_, cos_val, 0.5f);
     batch.cutoff_factors_nef =
-        ggml_add1(ctx_compute_, cutoff_scaled, half_tensor);
+        ggml_add(ctx_compute_, cutoff_scaled, half_tensor);
   } else {
     batch.edge_vectors_nef = create_input_tensor(batch_src.edge_vectors_nef);
     batch.edge_distances_nef = create_input_tensor(batch_src.edge_distances_nef);
@@ -319,6 +320,8 @@ PETModel::predict_batch(const std::vector<AtomicSystem> &systems,
         ggml_set_output(grad_tensor);
       }
     }
+
+    ggml::request_f32_matmuls(gf);
   }
 
   // Log graph size for tuning allocation (info level for investigation)

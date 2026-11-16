@@ -221,7 +221,7 @@ else()
     CPMAddPackage(
         NAME ggml
         GITHUB_REPOSITORY peterspackman/ggml
-        GIT_TAG 9be7b7f8
+        GIT_TAG 7b2db3c7
         EXCLUDE_FROM_ALL YES
     )
 endif()

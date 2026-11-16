@@ -228,6 +228,18 @@ ggml_status Scheduler::compute_graph(ggml_cgraph *graph) {
 // Tensor operations
 // ============================================================================
 
+void request_f32_matmuls(ggml_cgraph *graph) {
+  const int n_nodes = ggml_graph_n_nodes(graph);
+  for (int i = 0; i < n_nodes; ++i) {
+    ggml_tensor *node = ggml_graph_node(graph, i);
+    if (node->op == GGML_OP_MUL_MAT) {
+      // Only the accumulator: requesting GGML_PREC_F32 on src[1] makes Metal
+      // decline the op (CPU fallback), and Metal is already f32 for f32 inputs.
+      ggml_prec_set_acc(node, GGML_PREC_F32);
+    }
+  }
+}
+
 namespace ops {
 
 ggml_tensor *dup(ggml_context *ctx, ggml_tensor *src) {

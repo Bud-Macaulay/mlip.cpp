@@ -1,4 +1,5 @@
 #include "graph_model.h"
+#include "core/ggml_utils.h"
 #include "core/gguf_loader.h"
 
 #include <nlohmann/json.hpp>
@@ -835,6 +836,7 @@ ModelResult GraphModel::predict_single(
     cgraph = ggml_new_graph(compute_ctx);
     ggml_build_forward_expand(cgraph, output);
   }
+  ggml::request_f32_matmuls(cgraph);
 
   ggml_backend_buffer_t compute_buffer =
       ggml_backend_alloc_ctx_tensors(compute_ctx, compute_backend_);

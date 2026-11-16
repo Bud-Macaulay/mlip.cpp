@@ -402,7 +402,7 @@ ggml_tensor *build_multi_head_attention(pet_graph_context &gctx, int layer_idx,
   // PyTorch: Q @ K.transpose(-2, -1) -> [batch, seq_len, seq_len]
   // GGML:    ggml_mul_mat(K, Q) computes Q @ K^T -> [seq_len, seq_len, batch]
   ggml_tensor *KQ = ggml_mul_mat(gctx.ctx, K_batched, Q_batched);
-  ggml_mul_mat_set_prec(KQ, GGML_PREC_F32);
+  ggml_prec_set_acc(KQ, GGML_PREC_F32);
   // Result: [seq_len, seq_len, num_heads * n_atoms]
 
   // Scale by 1/sqrt(head_dim)
@@ -574,7 +574,7 @@ ggml_tensor *build_multi_head_attention_flash(pet_graph_context &gctx,
       ggml_flash_attn_ext(gctx.ctx, Q, K, V, attn_mask, scale, max_bias, logit_softcap);
 
   // Set precision for flash attention
-  ggml_flash_attn_ext_set_prec(attn_out, GGML_PREC_F32);
+  ggml_prec_set_acc(attn_out, GGML_PREC_F32);
 
   // Flash attention output: [n_embd_v, n_head, n_batch, ne3]
   //                       = [head_dim, num_heads, seq_len, n_atoms] (permuted!)
