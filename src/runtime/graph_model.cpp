@@ -55,6 +55,11 @@ struct AdaptiveCutoffCache {
   std::vector<double> diff_jacobian;
   float effective_width = 0.0f;
   int n_probes = 0;
+  // Solver method only: each atom's root r and the slope dn(r) used in the
+  // final implicit-function step (dn = 0 marks a clamped cutoff).
+  bool solver = false;
+  std::vector<double> solver_r;
+  std::vector<double> solver_dn;
 };
 
 // Compute per-atom adaptive cutoffs. Mirrors metatrain.pet.modules
@@ -181,6 +186,109 @@ double bump_derivative(float distance, float cutoff, float width) {
   // dt/dx = -pi/sin^2(pi*x) ; dx/d(distance) = 1/width
   double dt_dx = -std::numbers::pi / (s * s);
   return 0.5 * sech2 * dt_dx / static_cast<double>(width);
+}
+
+// d/d(rc) of the bump cutoff. Diverges at both ends of the taper where the
+// function is flat, so x is clamped as metatrain does.
+double bump_dcutoff_dr(double d, double rc, double width) {
+  const double x = (d - (rc - width)) / width;
+  if (x <= 0.0 || x >= 1.0) return 0.0;
+  const double ps = std::numbers::pi * std::min(std::max(x, 1e-6), 1.0 - 1e-6);
+  const double si = std::sin(ps);
+  const double tt = std::tanh(std::cos(ps) / si);
+  return 0.5 * (1.0 - tt * tt) * (std::numbers::pi / (si * si)) / width;
+}
+
+double bump_cutoff_f64(double d, double rc, double width) {
+  const double x = (d - (rc - width)) / width;
+  if (x <= 0.0) return 1.0;
+  if (x >= 1.0) return 0.0;
+  return 0.5 * (1.0 + std::tanh(1.0 / std::tan(std::numbers::pi * x)));
+}
+
+// The solver adaptive cutoff (metatrain's get_adaptive_cutoffs_solver, upet
+// >= 1.6). For each atom, Newton-bisection finds r where the smoothed count
+//   n(r) = sum_j bump(d_j, r, width) + target (r / rmax)^3
+// reaches target; the result is one more implicit-function step
+//   cutoff = r - (n(r) - target) / dn(r)
+// with r and dn held fixed, which is what the backward differentiates.
+// Constants are metatrain's (also pet-kokkos' PET_SOLVER_*).
+void compute_adaptive_cutoffs_solver(const std::vector<int32_t> &centers,
+                                     const std::vector<float> &distances,
+                                     double target, int n_atoms, double rmax,
+                                     double width, AdaptiveCutoffCache &out) {
+  constexpr double kMinCutoffFactor = 1.0 / 16.0;
+  constexpr int kIters = 10;
+  constexpr double kDnFloor = 1e-6;
+  const double lo_bound = rmax * kMinCutoffFactor;
+  const double inv_rmax = 1.0 / rmax;
+
+  out = {};
+  out.solver = true;
+  out.effective_width = static_cast<float>(width);
+  out.atomic_cutoffs.assign(n_atoms, static_cast<float>(rmax));
+  out.solver_r.assign(n_atoms, rmax);
+  out.solver_dn.assign(n_atoms, 0.0);
+
+  std::vector<std::vector<double>> dist_of(n_atoms);
+  for (size_t e = 0; e < distances.size(); ++e) {
+    dist_of[centers[e]].push_back(static_cast<double>(distances[e]));
+  }
+  auto count = [&](const std::vector<double> &ds, double r, double &n, double &dn) {
+    n = dn = 0.0;
+    for (double d : ds) {
+      n += bump_cutoff_f64(d, r, width);
+      dn += bump_dcutoff_dr(d, r, width);
+    }
+    const double x = r * inv_rmax;
+    n += target * x * x * x;
+    dn += 3.0 * target * x * x * inv_rmax;
+  };
+  for (int a = 0; a < n_atoms; ++a) {
+    double r_lo = 0.0, r_hi = rmax, r = 0.5 * rmax, n = 0.0, dn = 0.0;
+    for (int it = 0; it < kIters; ++it) {
+      count(dist_of[a], r, n, dn);
+      const double f = n - target;
+      if (f <= 0.0) r_lo = r; else r_hi = r;
+      const double r_newton = r - f / std::max(dn, kDnFloor);
+      r = (r_newton >= r_lo && r_newton <= r_hi) ? r_newton : 0.5 * (r_lo + r_hi);
+    }
+    count(dist_of[a], r, n, dn);
+    const double dn_root = std::max(dn, kDnFloor);
+    const double adapted = r - (n - target) / dn_root;
+    out.atomic_cutoffs[a] = static_cast<float>(std::min(std::max(adapted, lo_bound), rmax));
+    out.solver_r[a] = r;
+    out.solver_dn[a] = (adapted > lo_bound && adapted < rmax) ? dn_root : 0.0;
+  }
+}
+
+// d(atomic cutoff of the edge's centre) / d(edge distance), for every edge of
+// the pre-filter list, from whichever method produced the cutoffs.
+std::vector<double> adaptive_cutoff_edge_jacobian(const AdaptiveCutoffCache &cache,
+                                                  const NeighborList &full) {
+  const int n_edges = full.num_pairs();
+  std::vector<double> J(n_edges, 0.0);
+  const float w = cache.effective_width;
+  for (int e = 0; e < n_edges; ++e) {
+    const int k = full.centers[e];
+    const float d = full.distances[e];
+    if (d <= 0.0f) continue;
+    if (cache.solver) {
+      // n(r) depends on d through bump(d, r); d bump/d d = -d bump/d r.
+      const double dn = cache.solver_dn[k];
+      if (dn <= 0.0) continue;  // clamped
+      J[e] = bump_dcutoff_dr(d, cache.solver_r[k], w) / dn;
+    } else {
+      const int n_probes = cache.n_probes;
+      const double *Xk = &cache.diff_jacobian[static_cast<size_t>(k) * n_probes];
+      double s = 0.0;
+      for (int p = 0; p < n_probes; ++p) {
+        s += Xk[p] * bump_derivative(d, cache.probes[p], w);
+      }
+      J[e] = s;
+    }
+  }
+  return J;
 }
 
 // Same as compute_adaptive_cutoffs but stashes the intermediate state
@@ -375,6 +483,12 @@ bool GraphModel::load_from_gguf(const std::string &path) {
   cutoff_function_ = loader.get_string("pet.cutoff_function", "cosine");
   forces_mode_ = (loader.get_int32("pet.forces_mode", 0) != 0);
   num_neighbors_adaptive_ = loader.get_float32("pet.num_neighbors_adaptive", 0.0f);
+  adaptive_cutoff_method_ = loader.get_string("pet.adaptive_cutoff_method", "grid");
+  cutoff_width_adaptive_ = loader.get_float32("pet.cutoff_width_adaptive", cutoff_width_);
+  if (adaptive_cutoff_method_ != "grid" && adaptive_cutoff_method_ != "solver") {
+    throw std::runtime_error("Unsupported pet.adaptive_cutoff_method '" +
+                             adaptive_cutoff_method_ + "' (expected grid or solver)");
+  }
 
   // Update neighbor list builder with loaded cutoff
   neighbor_builder_ = NeighborListBuilder(NeighborListOptions{cutoff_, true, false});
@@ -548,11 +662,17 @@ ModelResult GraphModel::predict_single(
 
   if (num_neighbors_adaptive_ > 0.0f) {
     full_nlist = nlist;  // copy of pre-filter list
-    compute_adaptive_cutoffs_with_state(
-        nlist.centers, nlist.distances,
-        num_neighbors_adaptive_, n_atoms, cutoff_, adapt_cache,
-        /*min_cutoff=*/0.5f,
-        /*effective_width=*/cutoff_width_);
+    if (adaptive_cutoff_method_ == "solver") {
+      compute_adaptive_cutoffs_solver(nlist.centers, nlist.distances,
+                                      num_neighbors_adaptive_, n_atoms, cutoff_,
+                                      cutoff_width_adaptive_, adapt_cache);
+    } else {
+      compute_adaptive_cutoffs_with_state(
+          nlist.centers, nlist.distances,
+          num_neighbors_adaptive_, n_atoms, cutoff_, adapt_cache,
+          /*min_cutoff=*/0.5f,
+          /*effective_width=*/cutoff_width_adaptive_);
+    }
     have_adaptive = true;
     const auto &atomic_cutoffs = adapt_cache.atomic_cutoffs;
 
@@ -924,6 +1044,53 @@ ModelResult GraphModel::predict_single(
         }
       }
 
+      // Adaptive-cutoff term. Each pair cutoff is 0.5 * (a_i + a_j) and each
+      // atomic cutoff a_k depends on the distances of all of k's pre-filter
+      // edges, a dependence computed here in C++ and so invisible to the
+      // graph's autograd. With C_e = dE/d(cutoff_values[e]) from the graph,
+      // dE/d a_k = 0.5 * S[k], S[k] = sum of C_e over kept edges touching k,
+      // and dE/d(edge vector e) = 0.5 * S[k] * (d a_k / d d_e) * vec_e / d_e.
+      // adaptive_coef[e] holds that scalar per pre-filter edge; the virial
+      // below reuses it.
+      std::vector<double> adaptive_coef;
+      if (have_adaptive && cutoff_values_t) {
+        ggml_tensor *cv_grad = ggml_graph_get_grad(cgraph, cutoff_values_t);
+        if (cv_grad && cv_grad->data) {
+          std::vector<float> cv_grad_data(ggml_nelements(cv_grad));
+          ggml_backend_tensor_get(cv_grad, cv_grad_data.data(), 0,
+                                  ggml_nbytes(cv_grad));
+          std::vector<double> S(n_atoms, 0.0);
+          for (int ca = 0; ca < n_atoms; ca++) {
+            for (int slot = 0; slot < max_neighbors; slot++) {
+              int flat_idx = ca * max_neighbors + slot;
+              if (pm_data[flat_idx] > 0.5f) continue;
+              int na = neighbor_atoms_vec[flat_idx];
+              if (na < 0) continue;
+              double c = static_cast<double>(cv_grad_data[flat_idx]);
+              S[ca] += c;
+              S[na] += c;
+            }
+          }
+          const std::vector<double> J =
+              adaptive_cutoff_edge_jacobian(adapt_cache, full_nlist);
+          adaptive_coef.assign(full_nlist.num_pairs(), 0.0);
+          for (int e = 0; e < full_nlist.num_pairs(); e++) {
+            const double d = static_cast<double>(full_nlist.distances[e]);
+            if (d <= 0.0 || J[e] == 0.0) continue;
+            const int k = full_nlist.centers[e];
+            const int j = full_nlist.neighbors[e];
+            const double coef = 0.5 * J[e] * S[k] / d;
+            adaptive_coef[e] = coef;
+            const auto &r = full_nlist.edge_vectors[e];
+            for (int c = 0; c < 3; c++) {
+              const float g = static_cast<float>(coef * r[c]);
+              result.forces[k * 3 + c] += g;
+              result.forces[j * 3 + c] -= g;
+            }
+          }
+        }
+      }
+
       // Apply energy scale
       for (int i = 0; i < n_atoms * 3; i++) {
         result.forces[i] *= energy_scale_;
@@ -965,67 +1132,23 @@ ModelResult GraphModel::predict_single(
               result.stress[5] += 0.5f * (ex * gy + ey * gx); // xy
             }
           }
-          // Chain-rule correction: the model's autograd doesn't see the
-          // implicit dependence of pair_cutoffs on edge_distances (the C++
-          // adaptive cutoff math). When cutoff_values_t was marked as a
-          // ggml param, its gradient C[e] = ∂E/∂cutoff_values[e] is also
-          // available; combined with the analytic Jacobian J[e'] =
-          // ∂atomic_cutoffs[i_{e'}]/∂d_{e'} we recover the missing virial
-          // term. Skipped when adaptive cutoff isn't active.
-          if (have_adaptive && cutoff_values_t) {
-            ggml_tensor *cv_grad = ggml_graph_get_grad(cgraph, cutoff_values_t);
-            if (cv_grad && cv_grad->data) {
-              std::vector<float> cv_grad_data(ggml_nelements(cv_grad));
-              ggml_backend_tensor_get(cv_grad, cv_grad_data.data(), 0,
-                                      ggml_nbytes(cv_grad));
-
-              // S[k] = Σ_e (in filtered list, edge e touches atom k) C_e
-              std::vector<double> S(n_atoms, 0.0);
-              for (int ca = 0; ca < n_atoms; ca++) {
-                for (int slot = 0; slot < max_neighbors; slot++) {
-                  int flat_idx = ca * max_neighbors + slot;
-                  if (pm_data[flat_idx] > 0.5f) continue;
-                  int na = neighbor_atoms_vec[flat_idx];
-                  if (na < 0) continue;
-                  double c = static_cast<double>(cv_grad_data[flat_idx]);
-                  S[ca] += c;
-                  S[na] += c;
-              }
-              }
-              // S[k] is symmetric in i↔j averaging since cv[e] = 0.5*(a[i]+a[j])
-              // and we summed C over both endpoints for each edge.
-
-              const int n_probes = adapt_cache.n_probes;
-              const auto &probes = adapt_cache.probes;
-              const auto &X = adapt_cache.diff_jacobian;
-              const float ew = adapt_cache.effective_width;
-
-              double corr[6] = {0, 0, 0, 0, 0, 0};
-              for (int e = 0; e < full_nlist.num_pairs(); e++) {
-                int k = full_nlist.centers[e];
-                double d = static_cast<double>(full_nlist.distances[e]);
-                if (d <= 0.0) continue;
-                // J[e] = Σ_p X[k, p] * bump_derivative(d, probes[p], ew)
-                double J = 0.0;
-                const double *Xk = &X[static_cast<size_t>(k) * n_probes];
-                for (int p = 0; p < n_probes; p++) {
-                  J += Xk[p] * bump_derivative(static_cast<float>(d),
-                                               probes[p], ew);
-                }
-                if (J == 0.0) continue;
-                double coef = 0.5 * J * S[k] / d;
-                const auto &r = full_nlist.edge_vectors[e];
-                double ex = r[0], ey = r[1], ez = r[2];
-                corr[0] += coef * ex * ex;
-                corr[1] += coef * ey * ey;
-                corr[2] += coef * ez * ez;
-                corr[3] += 0.5 * coef * (ey * ez + ez * ey);
-                corr[4] += 0.5 * coef * (ex * ez + ez * ex);
-                corr[5] += 0.5 * coef * (ex * ey + ey * ex);
-              }
-              for (int i = 0; i < 6; i++) {
-                result.stress[i] += static_cast<float>(corr[i]);
-              }
+          // Adaptive-cutoff share of the virial (see adaptive_coef above).
+          if (!adaptive_coef.empty()) {
+            double corr[6] = {0, 0, 0, 0, 0, 0};
+            for (int e = 0; e < full_nlist.num_pairs(); e++) {
+              const double coef = adaptive_coef[e];
+              if (coef == 0.0) continue;
+              const auto &r = full_nlist.edge_vectors[e];
+              const double ex = r[0], ey = r[1], ez = r[2];
+              corr[0] += coef * ex * ex;
+              corr[1] += coef * ey * ey;
+              corr[2] += coef * ez * ez;
+              corr[3] += coef * ey * ez;
+              corr[4] += coef * ex * ez;
+              corr[5] += coef * ex * ey;
+            }
+            for (int i = 0; i < 6; i++) {
+              result.stress[i] += static_cast<float>(corr[i]);
             }
           }
 

@@ -99,6 +99,12 @@ private:
   std::string cutoff_function_ = "cosine";
   bool forces_mode_ = false;
   float num_neighbors_adaptive_ = 0.0f;
+  // "grid" (metatrain's probe-grid average) or "solver" (Newton-bisection
+  // root of the smoothed neighbour count, upet >= 1.6).
+  std::string adaptive_cutoff_method_ = "grid";
+  // Taper of the smoothed neighbour count the adaptive cutoff is solved on;
+  // older GGUFs only have cutoff_width_.
+  float cutoff_width_adaptive_ = 0.2f;
 
   BackendPreference backend_preference_ = BackendPreference::Auto;
 
