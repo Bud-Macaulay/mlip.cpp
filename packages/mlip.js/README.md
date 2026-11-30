@@ -191,7 +191,28 @@ Models must be in GGUF format. See mlip.cpp documentation for model conversion.
 
 ## Performance
 
-WebAssembly performance isn't too bad, usually runnng ~2x slower than native code, and it's only single threaded for now, makes no use of GPU acceleration in wasm.
+WebAssembly performance isn't too bad, usually running ~2x slower than native code.
+
+The CPU build comes in two variants, and `createMlip` picks one automatically:
+
+- **single-threaded**: works everywhere;
+- **multithreaded** (pthreads on Web Workers, one thread per core, up to 8): used when the
+  page is *cross-origin isolated*, since threads need `SharedArrayBuffer`. Serve the page with
+
+  ```
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless   (or require-corp)
+  ```
+
+  In Vite: `server: { headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" } }`.
+  Pass `threads: false` to force the single-threaded build, or `threads: true` to require threads.
+
+PET-MAD-XS on a 4-core i5-6600K (Node, NaCl cells, energy + forces + stress):
+
+| atoms | 1 thread | 4 threads |
+|------:|---------:|----------:|
+| 8     | 96 ms    | 36 ms     |
+| 216   | 629 ms   | 236 ms    |
 
 ## Building from Source
 
@@ -201,14 +222,13 @@ git clone https://github.com/emscripten-core/emsdk.git
 cd emsdk && ./emsdk install latest && ./emsdk activate latest
 source emsdk_env.sh
 
-# Build WASM
-cd mlipcpp
-./scripts/build_wasm.sh
+# Build the WASM variants (CPU, multithreaded CPU, WebGPU)
+cd mlip.cpp/packages/mlip.js
+npm run build:wasm
 
 # Build npm package
-cd packages/mlip.js
 npm install
-npm run build
+npm run build:wrapper
 ```
 
 ## License

@@ -40,6 +40,7 @@ scripts/stress_ase_optimizer_segfault.py
 # WASM build output
 wasm/
 wasm-cpu/
+wasm-cpu-mt/
 wasm-gpu/
 
 # Node.js / npm

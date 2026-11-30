@@ -61,6 +61,15 @@ if(EMSCRIPTEN)
     # Enable SIMD128 globally for all WASM compilation
     add_compile_options(-msimd128)
     add_link_options(-msimd128)
+    # Multithreaded CPU inference (pthreads on Web Workers). Needs SharedArrayBuffer, i.e. a
+    # cross-origin-isolated page (COOP: same-origin, COEP: require-corp or credentialless).
+    option(MLIPCPP_WASM_THREADS "Build the WASM module with pthreads" OFF)
+    set(MLIPCPP_WASM_MAX_THREADS 8 CACHE STRING "Upper bound on WASM CPU threads (= worker pool size)")
+    if(MLIPCPP_WASM_THREADS)
+        add_compile_options(-pthread)
+        add_link_options(-pthread)
+        add_compile_definitions(MLIPCPP_WASM_MAX_THREADS=${MLIPCPP_WASM_MAX_THREADS})
+    endif()
 endif()
 
 # Enable Fortran if requested
@@ -421,6 +430,12 @@ if(EMSCRIPTEN)
         "--bind "
         "-O3 "
     )
+    if(MLIPCPP_WASM_THREADS)
+        # Workers must exist before the first (synchronous) graph compute, or ggml would
+        # spin forever waiting for threads that only start once the caller yields.
+        list(APPEND MLIPCPP_WASM_LINK_FLAGS
+            "-s PTHREAD_POOL_SIZE='Math.min(navigator.hardwareConcurrency||4,${MLIPCPP_WASM_MAX_THREADS})' ")
+    endif()
 
     # When WebGPU is enabled, ggml-webgpu already propagates -sJSPI or
     # -sASYNCIFY via INTERFACE link options. Add a larger async stack for

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <thread>
 #include "backend.h"
 #include "log.h"
 #include <algorithm>
@@ -166,9 +168,17 @@ BackendProvider::create(BackendPreference pref) {
     }
   };
 
-  // For WASM/Emscripten, set threads to 1 (no pthread support)
+  // WASM: one thread unless built with pthreads (MLIPCPP_WASM_THREADS), then one per
+  // logical core (navigator.hardwareConcurrency), capped by the pre-spawned worker pool.
 #ifdef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN_PTHREADS__
+  {
+    const int cores = static_cast<int>(std::thread::hardware_concurrency());
+    ggml_backend_cpu_set_n_threads(provider->cpu_, std::clamp(cores, 1, MLIPCPP_WASM_MAX_THREADS));
+  }
+#else
   ggml_backend_cpu_set_n_threads(provider->cpu_, 1);
+#endif
 #endif
 
   // CPU-only mode

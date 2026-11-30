@@ -69,7 +69,7 @@ jobs:
       - name: Build WASM module (cpu + gpu variants)
         working-directory: packages/mlip.js
         run: |
-          rm -rf ../../wasm-cpu ../../wasm-gpu
+          rm -rf ../../wasm-cpu ../../wasm-cpu-mt ../../wasm-gpu
           npm run build:wasm
 
       - name: Install package dependencies

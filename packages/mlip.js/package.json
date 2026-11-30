@@ -18,11 +18,17 @@
     "./gpu": {
       "default": "./dist/gpu/mlipcpp_wasm.js"
     },
+    "./cpu-mt": {
+      "default": "./dist/cpu-mt/mlipcpp_wasm.js"
+    },
     "./cpu-wasm": {
       "default": "./dist/cpu/mlipcpp_wasm.wasm"
     },
     "./gpu-wasm": {
       "default": "./dist/gpu/mlipcpp_wasm.wasm"
+    },
+    "./cpu-mt-wasm": {
+      "default": "./dist/cpu-mt/mlipcpp_wasm.wasm"
     }
   },
   "files": [
@@ -33,8 +39,9 @@
   ],
   "scripts": {
     "build": "npm run build:wasm && npm run build:wrapper",
-    "build:wasm": "npm run build:wasm:cpu && npm run build:wasm:gpu",
+    "build:wasm": "npm run build:wasm:cpu && npm run build:wasm:cpu-mt && npm run build:wasm:gpu",
     "build:wasm:cpu": "cd ../.. && BUILD_DIR=wasm-cpu ./scripts/build_wasm.sh",
+    "build:wasm:cpu-mt": "cd ../.. && BUILD_DIR=wasm-cpu-mt ./scripts/build_wasm.sh --threads",
     "build:wasm:gpu": "cd ../.. && BUILD_DIR=wasm-gpu ./scripts/build_wasm.sh --webgpu --asyncify",
     "build:wrapper": "node scripts/build.js",
     "clean": "rm -rf dist src/mlipcpp_wasm*.js src/mlipcpp_wasm*.wasm src/cpu src/gpu",

@@ -15,6 +15,7 @@ const srcDir = path.resolve(rootDir, 'src');
 
 const variants = [
     { name: 'cpu', buildDir: path.join(repoRoot, 'wasm-cpu', 'bin') },
+    { name: 'cpu-mt', buildDir: path.join(repoRoot, 'wasm-cpu-mt', 'bin') },
     { name: 'gpu', buildDir: path.join(repoRoot, 'wasm-gpu', 'bin') },
 ];
 
@@ -62,18 +63,25 @@ const browserWrapper = `// mlip.js — browser entry with variant-aware loader.
 //   import createMlipcpp from '@peterspackman/mlip.js'
 //   import cpuWasmUrl from '@peterspackman/mlip.js/cpu-wasm?url'
 //   import gpuWasmUrl from '@peterspackman/mlip.js/gpu-wasm?url'  // optional
-//   const mod = await createMlipcpp({ backend: 'auto', cpuWasmUrl, gpuWasmUrl })
+//   import cpuMtWasmUrl from '@peterspackman/mlip.js/cpu-mt-wasm?url'  // optional
+//   const mod = await createMlipcpp({ backend: 'auto', cpuWasmUrl, gpuWasmUrl, cpuMtWasmUrl })
 //
 // \`backend\`: 'cpu' | 'webgpu' | 'auto' (default 'auto').
-//   - 'cpu'   → always load the CPU-only build (no ASYNCIFY, no WebGPU).
+//   - 'cpu'   → always load a CPU build (no ASYNCIFY, no WebGPU).
 //   - 'webgpu'→ always load the GPU build (WebGPU + ASYNCIFY).
 //   - 'auto'  → load GPU build if navigator.gpu is present, else CPU.
 //
-// The two WASM URL options are plumbed to Emscripten's \`locateFile\`. If
+// \`threads\`: 'auto' | true | false (default 'auto'). The CPU build comes in a
+// single-threaded and a multithreaded (pthreads) variant. Threads need
+// SharedArrayBuffer, which browsers only give cross-origin-isolated pages
+// (COOP: same-origin + COEP: require-corp or credentialless). 'auto' picks
+// the threaded variant exactly when \`crossOriginIsolated\` is true.
+//
+// The WASM URL options are plumbed to Emscripten's \`locateFile\`. If
 // omitted, Emscripten's default (import.meta.url-relative resolution) is used,
 // which works outside of bundlers.
 export default async function createMlipcpp(options = {}) {
-    const { backend = 'auto', cpuWasmUrl, gpuWasmUrl, ...rest } = options;
+    const { backend = 'auto', threads = 'auto', cpuWasmUrl, gpuWasmUrl, cpuMtWasmUrl, ...rest } = options;
 
     const hasWebGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
     const wantGpu = backend === 'webgpu' || (backend === 'auto' && hasWebGPU);
@@ -83,6 +91,18 @@ export default async function createMlipcpp(options = {}) {
         return mod.default({
             ...rest,
             ...(gpuWasmUrl ? { locateFile: (p) => p.endsWith('.wasm') ? gpuWasmUrl : p } : {}),
+        });
+    }
+
+    const isolated = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated;
+    if (threads === true && !isolated) {
+        throw new Error('mlip.js: threads need a cross-origin-isolated page (COOP/COEP headers)');
+    }
+    if (threads === true || (threads === 'auto' && isolated)) {
+        const mod = await import('./cpu-mt/mlipcpp_wasm.js');
+        return mod.default({
+            ...rest,
+            ...(cpuMtWasmUrl ? { locateFile: (p) => p.endsWith('.wasm') ? cpuMtWasmUrl : p } : {}),
         });
     }
 
@@ -137,6 +157,13 @@ export interface CreateOptions {
     cpuWasmUrl?: string;
     /** URL of the GPU variant's .wasm file. */
     gpuWasmUrl?: string;
+    /**
+     * Multithreaded CPU variant: 'auto' (default) uses it when the page is
+     * cross-origin isolated (SharedArrayBuffer available); true requires it.
+     */
+    threads?: boolean | 'auto';
+    /** URL of the multithreaded CPU variant's .wasm file. */
+    cpuMtWasmUrl?: string;
     /** Any additional Emscripten Module options. */
     [key: string]: unknown;
 }
