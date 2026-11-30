@@ -235,6 +235,8 @@ public:
         mlipcpp::PredictOptions options;
         options.compute_forces = true;
         options.use_nc_forces = useNCForces;
+        // Stress (Voigt xx yy zz yz xz xy, eV/Å³) is defined for periodic cells only.
+        options.compute_stress = system.isPeriodic();
 
         auto result = predictor_->predict(
             system.numAtoms(),

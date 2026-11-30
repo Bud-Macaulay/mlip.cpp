@@ -145,16 +145,18 @@ export interface Vec3 { x: number; y: number; z: number; }
 
 export interface PredictionResult {
     energy: number;
-    forces: Float64Array;
-    stress?: Float64Array;
+    /** [n_atoms * 3] (fx, fy, fz) in eV/Å. */
+    forces: Float32Array;
+    /** Periodic systems only: Voigt (xx, yy, zz, yz, xz, xy) in eV/Å³, (1/V) ∂E/∂ε. */
+    stress?: Float32Array;
 }
 
 export interface AtomicSystem {
     numAtoms(): number;
     isPeriodic(): boolean;
-    getPositions(): Float64Array;
+    getPositions(): Float32Array;
     getAtomicNumbers(): Int32Array;
-    getCell(): Float64Array | null;
+    getCell(): Float32Array | null;
 }
 
 export interface AtomicSystemStatic {
