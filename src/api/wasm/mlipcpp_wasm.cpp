@@ -32,16 +32,13 @@ public:
         wrapper.n_atoms_ = n_atoms;
 
         // Parse positions
-        wrapper.positions_.resize(n_atoms * 3);
-        for (size_t i = 0; i < n_atoms * 3; ++i) {
-            wrapper.positions_[i] = positions[i].as<float>();
+        wrapper.positions_ = convertJSArrayToNumberVector<float>(positions);
+        if (wrapper.positions_.size() != n_atoms * 3) {
+            throw std::runtime_error("positions must have 3 * numAtoms entries");
         }
 
         // Parse atomic numbers
-        wrapper.atomic_numbers_.resize(n_atoms);
-        for (size_t i = 0; i < n_atoms; ++i) {
-            wrapper.atomic_numbers_[i] = atomicNumbers[i].as<int32_t>();
-        }
+        wrapper.atomic_numbers_ = convertJSArrayToNumberVector<int32_t>(atomicNumbers);
 
         // Parse cell if periodic
         wrapper.periodic_ = periodic;
@@ -172,9 +169,7 @@ public:
 
         // Copy data to C++ vector
         std::vector<uint8_t> data(length);
-        for (size_t i = 0; i < length; ++i) {
-            data[i] = uint8Array[i].as<uint8_t>();
-        }
+        val(typed_memory_view(length, data.data())).call<void>("set", uint8Array);
 
         // Write to temp file using C++ fstream (works with Emscripten VFS)
         const std::string temp_path = "/tmp/model.gguf";
@@ -251,18 +246,10 @@ public:
         output.set("energy", static_cast<double>(result.energy));
 
         // Return forces as Float32Array (native precision — no double-widening copy)
-        val forces = val::global("Float32Array").new_(result.forces.size());
-        for (size_t i = 0; i < result.forces.size(); ++i) {
-            forces.set(i, result.forces[i]);
-        }
-        output.set("forces", forces);
+        output.set("forces", val(typed_memory_view(result.forces.size(), result.forces.data())).call<val>("slice"));
 
         if (result.has_stress()) {
-            val stress = val::global("Float32Array").new_(6);
-            for (int i = 0; i < 6; ++i) {
-                stress.set(i, result.stress[i]);
-            }
-            output.set("stress", stress);
+            output.set("stress", val(typed_memory_view(6, result.stress.data())).call<val>("slice"));
         }
 
         return output;
