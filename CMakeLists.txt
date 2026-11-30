@@ -212,6 +212,10 @@ if(EMSCRIPTEN)
     set(GGML_CUDA OFF CACHE BOOL "" FORCE)
     set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
     set(GGML_BLAS OFF CACHE BOOL "" FORCE)
+    # Recent Emscripten (e.g. 7.0) ships OpenMP, so ggml finds it and links the
+    # multithreaded runtime into a non-pthread module (duplicate futex/lock symbols
+    # at link time). ggml's own thread pool is used instead.
+    set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 endif()
 
 if(MLIPCPP_GGML_SOURCE_DIR)
