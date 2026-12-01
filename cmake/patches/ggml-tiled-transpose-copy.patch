@@ -1,0 +1,45 @@
+ggml: copy strided 4-byte tensors in tiles (applied by CMakeLists.txt when fetching ggml).
+
+ggml_cont(ggml_transpose(x)) -- built for every weight in the mul_mat backward pass, i.e.
+on every force calculation -- falls into ggml's generic dup_bytes path, which copies one
+element per memcpy and reads the source column-wise ("this is not optimal - fix me").
+Copying in 32x32 tiles keeps each tile's strided reads in cache: about 2x faster
+energy + forces for small systems on WASM, results bit-identical.
+
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index eed5d69e..f1414886 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -387,6 +387,32 @@ static void ggml_compute_forward_dup_bytes(
+                     id += rs * (ne01 - ir1);
+                 }
+             }
++        } else if (type_size == 4) {
++            // Strided 4-byte source, typically a transpose (e.g. ggml_cont(ggml_transpose(x)) in the
++            // mul_mat backward pass). Copy in T×T tiles so the strided reads of one tile stay in
++            // cache: within a tile, the i01 loop walks consecutive memory when nb01 == 4.
++            const int64_t T = 32;
++            for (int64_t i03 = 0; i03 < ne03; i03++) {
++                for (int64_t i02 = 0; i02 < ne02; i02++) {
++                    const char * src_base = (const char *) src0->data + i02*nb02 + i03*nb03;
++                    char * dst_base = dst_ptr + (i03*ne02 + i02)*ne01*rs;
++                    for (int64_t b01 = ir0; b01 < ir1; b01 += T) {
++                        const int64_t e01 = MIN(b01 + T, (int64_t) ir1);
++                        for (int64_t b00 = 0; b00 < ne00; b00 += T) {
++                            const int64_t e00 = MIN(b00 + T, ne00);
++                            for (int64_t i01 = b01; i01 < e01; i01++) {
++                                uint32_t * d = (uint32_t *) (dst_base + i01*rs);
++                                const char * s = src_base + i01*nb01;
++                                for (int64_t i00 = b00; i00 < e00; i00++) {
++                                    uint32_t v;
++                                    memcpy(&v, s + i00*nb00, 4);
++                                    d[i00] = v;
++                                }
++                            }
++                        }
++                    }
++                }
++            }
+         } else {
+             //printf("%s: this is not optimal - fix me\n", __func__);
+ 

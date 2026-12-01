@@ -236,6 +236,10 @@ else()
         GITHUB_REPOSITORY peterspackman/ggml
         GIT_TAG 7b2db3c7
         EXCLUDE_FROM_ALL YES
+        # A pinned commit never needs updating; without this, reconfiguring re-applies the patch.
+        UPDATE_DISCONNECTED YES
+        # Faster transposed copies (forces); see the patch header and FIX.md.
+        PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/ggml-tiled-transpose-copy.patch"
     )
 endif()
 
